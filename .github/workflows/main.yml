@@ -28,6 +28,81 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Prepare project files (auto-unzip & auto-config)
+        run: |
+          set -e
+          # 1. If the ZIP archive itself was uploaded directly, extract it
+          if [ ! -f "package.json" ]; then
+            ZIP_FILE=$(find . -maxdepth 2 -type f -name "*.zip" | head -n 1 || true)
+            if [ -n "$ZIP_FILE" ]; then
+              echo "Found archive $ZIP_FILE — extracting..."
+              unzip -qo "$ZIP_FILE" -d .
+            fi
+          fi
+
+          # 2. If package.json is inside an extracted subfolder, move files to root
+          if [ ! -f "package.json" ]; then
+            NESTED_PKG=$(find . -maxdepth 3 -type f -name "package.json" ! -path "*/node_modules/*" | head -n 1 || true)
+            if [ -n "$NESTED_PKG" ]; then
+              NESTED_DIR=$(dirname "$NESTED_PKG")
+              echo "Found project inside $NESTED_DIR — moving to repo root..."
+              cp -rf "$NESTED_DIR"/. .
+            fi
+          fi
+
+          # 3. Ensure www/index.html exists (falls back to any uploaded .html file)
+          if [ ! -f "www/index.html" ]; then
+            HTML_FILE=$(find . -maxdepth 3 -type f \( -iname "index.html" -o -iname "*.html" \) ! -path "*/node_modules/*" ! -path "*/android/*" | head -n 1 || true)
+            if [ -z "$HTML_FILE" ]; then
+              echo "::error::No HTML game file found! Upload the downloaded ZIP (or your .html game file) to the repository."
+              ls -la
+              exit 1
+            fi
+            echo "Copying $HTML_FILE -> www/index.html"
+            mkdir -p www
+            cp "$HTML_FILE" www/index.html
+          fi
+
+          # 4. Generate package.json if missing (e.g. only YAML + HTML were uploaded)
+          if [ ! -f "package.json" ]; then
+            echo "package.json not found — generating Capacitor 6 package.json..."
+            cat << 'EOF' > package.json
+          {
+            "name": "basket-manager-2027",
+            "version": "1.0.0",
+            "private": true,
+            "dependencies": {
+              "@capacitor/android": "6.1.2",
+              "@capacitor/cli": "6.1.2",
+              "@capacitor/core": "6.1.2"
+            }
+          }
+          EOF
+          fi
+
+          # 5. Generate capacitor.config.json if missing
+          if [ ! -f "capacitor.config.json" ]; then
+            echo "capacitor.config.json not found — generating..."
+            cat << 'EOF' > capacitor.config.json
+          {
+            "appId": "com.basketmanager.game2027",
+            "appName": "Basket Manager 2027",
+            "webDir": "www",
+            "server": {
+              "androidScheme": "https"
+            },
+            "android": {
+              "backgroundColor": "#0f2040",
+              "allowMixedContent": true,
+              "captureInput": true,
+              "webContentsDebuggingEnabled": true
+            }
+          }
+          EOF
+          fi
+
+          ls -la
+
       - name: Install Capacitor dependencies
         run: npm install
 
@@ -40,53 +115,56 @@ jobs:
 
       - name: Apply app version, orientation & theme
         run: |
-          node -e '
-            const fs = require("fs");
+          node << 'EOF'
+          const fs = require("fs");
+          const path = require("path");
 
-            // 1. Update versionCode & versionName in build.gradle
-            const gradlePath = "android/app/build.gradle";
-            let gradle = fs.readFileSync(gradlePath, "utf8");
-            gradle = gradle.replace(/versionCode\s+\d+/, "versionCode 1");
-            gradle = gradle.replace(/versionName\s+"[^"]*"/, "versionName \"1.0.0\"");
-            fs.writeFileSync(gradlePath, gradle, "utf8");
+          // 1. Update versionCode & versionName in build.gradle
+          const gradlePath = "android/app/build.gradle";
+          let gradle = fs.readFileSync(gradlePath, "utf8");
+          gradle = gradle.replace(/versionCode\s+\d+/, "versionCode 1");
+          gradle = gradle.replace(/versionName\s+"[^"]*"/, 'versionName "1.0.0"');
+          fs.writeFileSync(gradlePath, gradle, "utf8");
 
-            // 2. Patch AndroidManifest.xml orientation & hardware acceleration
-            const manifestPath = "android/app/src/main/AndroidManifest.xml";
-            let manifest = fs.readFileSync(manifestPath, "utf8");
-            if (!manifest.includes("android:hardwareAccelerated")) {
-              manifest = manifest.replace(
-                "<application",
-                "<application android:hardwareAccelerated=\"true\""
-              );
-            }
-            if (manifest.includes("android:screenOrientation=")) {
-              manifest = manifest.replace(
-                /android:screenOrientation="[^"]*"/,
-                "android:screenOrientation=\"portrait\""
-              );
-            } else {
-              manifest = manifest.replace(
-                "android:launchMode=",
-                "android:screenOrientation=\"portrait\" android:launchMode="
-              );
-            }
-            fs.writeFileSync(manifestPath, manifest, "utf8");
+          // 2. Patch AndroidManifest.xml orientation & hardware acceleration
+          const manifestPath = "android/app/src/main/AndroidManifest.xml";
+          let manifest = fs.readFileSync(manifestPath, "utf8");
+          if (!manifest.includes("android:hardwareAccelerated")) {
+            manifest = manifest.replace(
+              "<application",
+              '<application android:hardwareAccelerated="true"'
+            );
+          }
+          if (manifest.includes("android:screenOrientation=")) {
+            manifest = manifest.replace(
+              /android:screenOrientation="[^"]*"/,
+              'android:screenOrientation="portrait"'
+            );
+          } else {
+            manifest = manifest.replace(
+              "android:launchMode=",
+              'android:screenOrientation="portrait" android:launchMode='
+            );
+          }
+          fs.writeFileSync(manifestPath, manifest, "utf8");
 
-            // 3. Apply status bar & splash background colors
-            const colorsPath = "android/app/src/main/res/values/colors.xml";
-            const colorsXml = [
-              "<?xml version=\"1.0\" encoding=\"utf-8\"?>",
-              "<resources>",
-              "    <color name=\"colorPrimary\">#ff8800</color>",
-              "    <color name=\"colorPrimaryDark\">#ff8800</color>",
-              "    <color name=\"colorAccent\">#0f2040</color>",
-              "</resources>"
-            ].join("\n") + "\n";
-            fs.writeFileSync(colorsPath, colorsXml, "utf8");
-          '
+          // 3. Apply status bar & background colors
+          const valuesDir = "android/app/src/main/res/values";
+          fs.mkdirSync(valuesDir, { recursive: true });
+          const colorsXml = [
+            '<?xml version="1.0" encoding="utf-8"?>',
+            "<resources>",
+            '    <color name="colorPrimary">#ff8800</color>',
+            '    <color name="colorPrimaryDark">#ff8800</color>',
+            '    <color name="colorAccent">#0f2040</color>',
+            "</resources>",
+          ].join("\n") + "\n";
+          fs.writeFileSync(path.join(valuesDir, "colors.xml"), colorsXml, "utf8");
+          EOF
 
       - name: Install custom Android launcher icons
         run: |
+          set -e
           RES_DIR="android/app/src/main/res"
           # Remove default template .webp icons so PNG icons take precedence
           find "$RES_DIR" -type f -name "ic_launcher*.webp" -delete
@@ -94,20 +172,44 @@ jobs:
           if [ -d "android-icons" ]; then
             echo "Copying pre-generated Android launcher icons..."
             cp -rf android-icons/* "$RES_DIR/"
-          elif [ -f "icon.jpg" ] || [ -f "icon.png" ]; then
-            SRC_ICON="icon.jpg"
-            [ -f "icon.png" ] && SRC_ICON="icon.png"
-            echo "Generating mipmap icons from $SRC_ICON..."
-            sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick
-            for pair in "mdpi:48:108" "hdpi:72:162" "xhdpi:96:216" "xxhdpi:144:324" "xxxhdpi:192:432"; do
-              IFS=":" read -r density size fg <<< "$pair"
-              mkdir -p "$RES_DIR/mipmap-$density"
-              convert "$SRC_ICON" -resize "${size}x${size}^" -gravity center -extent "${size}x${size}" "$RES_DIR/mipmap-$density/ic_launcher.png"
-              convert "$SRC_ICON" -resize "${size}x${size}^" -gravity center -extent "${size}x${size}" "$RES_DIR/mipmap-$density/ic_launcher_round.png"
-              convert "$SRC_ICON" -resize "${fg}x${fg}^" -gravity center -extent "${fg}x${fg}" "$RES_DIR/mipmap-$density/ic_launcher_foreground.png"
-            done
           else
-            echo "No custom icons found, keeping default Capacitor icons."
+            SRC_ICON=""
+            if [ -f "icon.jpg" ]; then SRC_ICON="icon.jpg"
+            elif [ -f "icon.png" ]; then SRC_ICON="icon.png"
+            else
+              SRC_ICON=$(find . -maxdepth 2 -type f \( -iname "*.jpg" -o -iname "*.jpeg" -o -iname "*.png" \) ! -path "*/node_modules/*" ! -path "*/android/*" | head -n 1 || true)
+            fi
+
+            if [ -n "$SRC_ICON" ]; then
+              echo "Generating mipmap icons from $SRC_ICON..."
+              sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick
+              IM_CMD="convert"
+              command -v magick >/dev/null 2>&1 && IM_CMD="magick"
+              for pair in "mdpi:48:108" "hdpi:72:162" "xhdpi:96:216" "xxhdpi:144:324" "xxxhdpi:192:432"; do
+                IFS=":" read -r density size fg <<< "$pair"
+                mkdir -p "$RES_DIR/mipmap-$density"
+                $IM_CMD "$SRC_ICON" -resize "${size}x${size}^" -gravity center -extent "${size}x${size}" "$RES_DIR/mipmap-$density/ic_launcher.png"
+                $IM_CMD "$SRC_ICON" -resize "${size}x${size}^" -gravity center -extent "${size}x${size}" "$RES_DIR/mipmap-$density/ic_launcher_round.png"
+                $IM_CMD "$SRC_ICON" -resize "${fg}x${fg}^" -gravity center -extent "${fg}x${fg}" "$RES_DIR/mipmap-$density/ic_launcher_foreground.png"
+              done
+              mkdir -p "$RES_DIR/values" "$RES_DIR/mipmap-anydpi-v26"
+              cat << 'EOF' > "$RES_DIR/values/ic_launcher_background.xml"
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_launcher_background">#004F9E</color>
+          </resources>
+          EOF
+              cat << 'EOF' > "$RES_DIR/mipmap-anydpi-v26/ic_launcher.xml"
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_launcher_background" />
+              <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+          </adaptive-icon>
+          EOF
+              cp "$RES_DIR/mipmap-anydpi-v26/ic_launcher.xml" "$RES_DIR/mipmap-anydpi-v26/ic_launcher_round.xml"
+            else
+              echo "No custom icons found, keeping default Capacitor icons."
+            fi
           fi
 
       - name: Build Android APK
