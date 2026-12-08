@@ -1,0 +1,130 @@
+name: Build Basket Manager 2027 APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-android-apk:
+    name: Build Android APK (debug)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Set up Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install Capacitor dependencies
+        run: npm install
+
+      - name: Generate Android project
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Apply app version, orientation & theme
+        run: |
+          node -e '
+            const fs = require("fs");
+
+            // 1. Update versionCode & versionName in build.gradle
+            const gradlePath = "android/app/build.gradle";
+            let gradle = fs.readFileSync(gradlePath, "utf8");
+            gradle = gradle.replace(/versionCode\s+\d+/, "versionCode 1");
+            gradle = gradle.replace(/versionName\s+"[^"]*"/, "versionName \"1.0.0\"");
+            fs.writeFileSync(gradlePath, gradle, "utf8");
+
+            // 2. Patch AndroidManifest.xml orientation & hardware acceleration
+            const manifestPath = "android/app/src/main/AndroidManifest.xml";
+            let manifest = fs.readFileSync(manifestPath, "utf8");
+            if (!manifest.includes("android:hardwareAccelerated")) {
+              manifest = manifest.replace(
+                "<application",
+                "<application android:hardwareAccelerated=\"true\""
+              );
+            }
+            if (manifest.includes("android:screenOrientation=")) {
+              manifest = manifest.replace(
+                /android:screenOrientation="[^"]*"/,
+                "android:screenOrientation=\"portrait\""
+              );
+            } else {
+              manifest = manifest.replace(
+                "android:launchMode=",
+                "android:screenOrientation=\"portrait\" android:launchMode="
+              );
+            }
+            fs.writeFileSync(manifestPath, manifest, "utf8");
+
+            // 3. Apply status bar & splash background colors
+            const colorsPath = "android/app/src/main/res/values/colors.xml";
+            const colorsXml = [
+              "<?xml version=\"1.0\" encoding=\"utf-8\"?>",
+              "<resources>",
+              "    <color name=\"colorPrimary\">#ff8800</color>",
+              "    <color name=\"colorPrimaryDark\">#ff8800</color>",
+              "    <color name=\"colorAccent\">#0f2040</color>",
+              "</resources>"
+            ].join("\n") + "\n";
+            fs.writeFileSync(colorsPath, colorsXml, "utf8");
+          '
+
+      - name: Install custom Android launcher icons
+        run: |
+          RES_DIR="android/app/src/main/res"
+          # Remove default template .webp icons so PNG icons take precedence
+          find "$RES_DIR" -type f -name "ic_launcher*.webp" -delete
+
+          if [ -d "android-icons" ]; then
+            echo "Copying pre-generated Android launcher icons..."
+            cp -rf android-icons/* "$RES_DIR/"
+          elif [ -f "icon.jpg" ] || [ -f "icon.png" ]; then
+            SRC_ICON="icon.jpg"
+            [ -f "icon.png" ] && SRC_ICON="icon.png"
+            echo "Generating mipmap icons from $SRC_ICON..."
+            sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick
+            for pair in "mdpi:48:108" "hdpi:72:162" "xhdpi:96:216" "xxhdpi:144:324" "xxxhdpi:192:432"; do
+              IFS=":" read -r density size fg <<< "$pair"
+              mkdir -p "$RES_DIR/mipmap-$density"
+              convert "$SRC_ICON" -resize "${size}x${size}^" -gravity center -extent "${size}x${size}" "$RES_DIR/mipmap-$density/ic_launcher.png"
+              convert "$SRC_ICON" -resize "${size}x${size}^" -gravity center -extent "${size}x${size}" "$RES_DIR/mipmap-$density/ic_launcher_round.png"
+              convert "$SRC_ICON" -resize "${fg}x${fg}^" -gravity center -extent "${fg}x${fg}" "$RES_DIR/mipmap-$density/ic_launcher_foreground.png"
+            done
+          else
+            echo "No custom icons found, keeping default Capacitor icons."
+          fi
+
+      - name: Build Android APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Rename output APK
+        run: |
+          mkdir -p release-apk
+          cp "android/app/build/outputs/apk/debug/app-debug.apk" "release-apk/basket-manager-2027-v1.0.0-debug.apk"
+          ls -lh release-apk/
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: basket-manager-2027-apk-v1.0.0
+          path: release-apk/basket-manager-2027-v1.0.0-debug.apk
+          retention-days: 30
