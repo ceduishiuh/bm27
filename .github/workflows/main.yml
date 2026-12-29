@@ -122,8 +122,10 @@ jobs:
           // 1. Update versionCode & versionName in build.gradle
           const gradlePath = "android/app/build.gradle";
           let gradle = fs.readFileSync(gradlePath, "utf8");
-          gradle = gradle.replace(/versionCode\s+\d+/, "versionCode 1");
-          gradle = gradle.replace(/versionName\s+"[^"]*"/, 'versionName "1.0.0"');
+          gradle = gradle.replace(/versionCode\s+\d+/, "versionCode " + Math.floor(Date.now() / 60000));
+          if (!fs.existsSync("signing.keystore")) { console.error("::error::signing.keystore is missing from the repo"); process.exit(1); }
+          gradle += '\nandroid { signingConfigs { debug { storeFile file("../../signing.keystore"); storePassword "android"; keyAlias "androiddebugkey"; keyPassword "android" } } }\n';
+          gradle = gradle.replace(/versionName\s+"[^"]*"/, 'versionName "1.0.' + (process.env.GITHUB_RUN_NUMBER || 0) + '"');
           fs.writeFileSync(gradlePath, gradle, "utf8");
 
           // 2. Patch AndroidManifest.xml orientation & hardware acceleration
@@ -373,47 +375,11 @@ jobs:
             fi
           fi
 
-      - name: Make Gradle downloads reliable
-        run: |
-          mkdir -p ~/.gradle/init.d
-          cat << 'EOF' > ~/.gradle/init.d/reliable-repos.gradle
-          gradle.allprojects {
-              buildscript {
-                  repositories {
-                      google()
-                      mavenCentral()
-                      maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
-                      gradlePluginPortal()
-                  }
-              }
-              repositories {
-                  google()
-                  mavenCentral()
-                  maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
-              }
-          }
-          EOF
-          cat << 'EOF' >> ~/.gradle/gradle.properties
-          systemProp.org.gradle.internal.http.connectionTimeout=180000
-          systemProp.org.gradle.internal.http.socketTimeout=180000
-          systemProp.org.gradle.internal.repository.max.retries=6
-          systemProp.org.gradle.internal.repository.initial.backoff=1500
-          org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
-          EOF
-
       - name: Build Android APK
         working-directory: android
         run: |
           chmod +x gradlew
-          for i in 1 2 3; do
-            echo "Build attempt $i of 3"
-            if ./gradlew assembleDebug --no-daemon --refresh-dependencies --stacktrace; then
-              exit 0
-            fi
-            echo "Attempt $i failed, waiting before retry..."
-            sleep 20
-          done
-          exit 1
+          ./gradlew assembleDebug --no-daemon
 
       - name: Rename output APK
         run: |
